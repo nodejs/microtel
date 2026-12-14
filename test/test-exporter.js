@@ -51,6 +51,70 @@ describe('otel exporter behavior', () => {
     assert.match(warning.message, /HTTP 500/);
   });
 
+  for (const { status, retryAfter, expectedAttempts } of [
+    { status: 503, retryAfter: '0', expectedAttempts: 2 },
+    { status: 502, expectedAttempts: 2 },
+    { status: 429, retryAfter: '0', expectedAttempts: 2 },
+    {
+      status: 504,
+      retryAfter: 'Sun, 06 Nov 1994 08:49:37 GMT',
+      expectedAttempts: 2,
+    },
+    { status: 503, retryAfter: '60', expectedAttempts: 1 },
+    { status: 400, retryAfter: '0', expectedAttempts: 1 },
+  ]) {
+    it(`makes ${expectedAttempts} export attempt(s) after HTTP ${status} with Retry-After ${retryAfter ?? 'absent'}`, async () => {
+      const bodies = [];
+      const collector = http.createServer((req, res) => {
+        let body = '';
+        req.setEncoding('utf8');
+        req.on('data', (chunk) => {
+          body += chunk;
+        });
+        req.on('end', () => {
+          bodies.push(body);
+          if (bodies.length === 1) {
+            res.writeHead(
+              status,
+              retryAfter === undefined ? {} : { 'Retry-After': retryAfter },
+            );
+          }
+          res.end();
+        });
+      });
+      await new Promise((resolve) => collector.listen(0, '127.0.0.1', resolve));
+
+      try {
+        const { code, stderr } = await spawnMicrotel(
+          [
+            fixture('traced-request-child.js'),
+            JSON.stringify({
+              endpoint: `http://127.0.0.1:${collector.address().port}`,
+              exportTimeout: 2500,
+            }),
+          ],
+          {},
+          { timeout: 5000 },
+        );
+
+        assert.strictEqual(code, 0);
+        assert.strictEqual(bodies.length, expectedAttempts);
+        assert.ok(JSON.parse(bodies[0]).resourceSpans.length);
+        if (expectedAttempts === 2) {
+          assert.strictEqual(bodies[0], bodies[1]);
+          assert.doesNotMatch(stderr, /OTelExportWarning/);
+        } else {
+          assert.match(
+            stderr,
+            new RegExp(`OTelExportWarning: .*HTTP ${status}`),
+          );
+        }
+      } finally {
+        await new Promise((resolve) => collector.close(resolve));
+      }
+    });
+  }
+
   it('does not crash when collector is unreachable', async () => {
     // The child traces a request against its own server and flushes to a
     // dead endpoint. The export fails, but the child exits normally.

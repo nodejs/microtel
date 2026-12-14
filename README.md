@@ -57,7 +57,7 @@ request it happened on carries on untraced or partly traced.
 | `exclude`        | string | none                         | Comma-separated list of modules to exclude from instrumentation. Same values as `filter`; takes precedence over it. |
 | `maxBufferSize`  | number | `512`                        | Number of spans buffered before an immediate flush is triggered. Must be a positive integer. The default is the batching processor's [`maxExportBatchSize`](https://opentelemetry.io/docs/specs/otel/trace/sdk/#batching-processor). |
 | `flushInterval`  | number | `5000`                       | Milliseconds between periodic flushes. Must be a positive integer. The default is the batching processor's [`scheduledDelayMillis`](https://opentelemetry.io/docs/specs/otel/trace/sdk/#batching-processor). |
-| `exportTimeout`  | number | `10000`                      | Milliseconds to wait for a collector response before an export is failed. Must be a positive integer. The default is the [OTLP exporter's](https://opentelemetry.io/docs/specs/otel/protocol/exporter/#configuration-options) timeout. |
+| `exportTimeout`  | number | `10000`                      | Time budget in milliseconds for a batch, including retries. Must be a positive integer. The default is the [OTLP exporter's](https://opentelemetry.io/docs/specs/otel/protocol/exporter/#configuration-options) timeout. |
 | `sampleRatio`    | number | `1`                          | Probability, from 0 to 1, that a trace this process starts is sampled. Requests that arrive with a `traceparent` keep its decision instead. See [Sampling](#sampling). The default matches the spec's default [`parentbased_always_on`](https://opentelemetry.io/docs/specs/otel/configuration/sdk-environment-variables/#general-sdk-configuration) sampler. |
 | `headers`        | object | none                         | Header names mapped to string values, sent with every export request, such as an API key a hosted backend requires. `content-type`, `content-length`, `host`, `transfer-encoding`, `trailer`, and `connection` are refused at any letter case, since microtel manages them itself. The object is copied at init. |
 
@@ -73,6 +73,12 @@ can replace any of microtel's values except `service.name` and the
 * `init(options)` activates tracing. Returns nothing. Throws on invalid options.
 * `isActive()` returns whether tracing was activated.
 * `flush([options])` exports any buffered spans immediately and returns a promise. The promise resolves once those spans and any export already in flight are done, whether or not they reached the collector. Export failures resolve it rather than reject it, since they are already reported as `OTelExportWarning` warnings. Also runs on `beforeExit`.
+
+The exporter retries HTTP 429, 502, 503 and 504 responses with the same
+encoded batch. It honors a valid `Retry-After` delay or HTTP date and otherwise
+uses exponential backoff with jitter. All attempts share one `exportTimeout`.
+If the delay would exhaust that budget, the exporter reports the failure
+without scheduling another attempt.
 
 `flush({ signal })` takes an `AbortSignal` that bounds the wait, such as
 `AbortSignal.timeout(ms)`. When it aborts, the promise rejects with an
