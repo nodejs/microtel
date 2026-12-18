@@ -89,8 +89,7 @@ describe('otel undici spans', () => {
   it('creates an error span for a failed fetch', async () => {
     // A response that dies mid-transfer must end the span with the error
     // status and an exception event, through the undici:request:error
-    // channel. A fetch that fails to connect never dispatches, so it
-    // produces no span at all.
+    // channel.
     const target = await startHTTPServer((req, res) => {
       res.writeHead(200);
       res.write('partial');
@@ -113,6 +112,63 @@ describe('otel undici spans', () => {
       errorSpan.events?.some((e) => e.name === 'exception'),
       'Should have an exception event',
     );
+  });
+
+  it('creates an error span for a fetch that fails to connect', async () => {
+    // undici creates the request before it connects, so a refused
+    // connection ends the span through the same undici:request:error
+    // channel. A server that has closed leaves a port nothing listens on.
+    // Port 1, which the node:http tests use for this, is on the fetch
+    // blocklist.
+    const target = await startHTTPServer();
+    await target.close();
+
+    await fetch(`http://127.0.0.1:${target.port}/refused`).catch(() => {});
+
+    const spans = await flushAndCollect(collector);
+
+    const errorSpan = getClientSpan(spans, '/refused');
+    assert.ok(errorSpan, 'Expected an error client span for the refused fetch');
+
+    assert.partialDeepStrictEqual(spanAttrs(errorSpan), {
+      'http.request.method': 'GET',
+      'server.address': '127.0.0.1',
+      'server.port': String(target.port),
+      'url.full': `http://127.0.0.1:${target.port}/refused`,
+    });
+    assert.strictEqual(errorSpan.status.code, 2); // STATUS_ERROR
+    const exception = errorSpan.events?.find((e) => e.name === 'exception');
+    assert.ok(exception, 'Should have an exception event');
+    assert.match(spanAttrs(exception)['exception.message'], /ECONNREFUSED/);
+  });
+
+  it('creates no span for a fetch rejected before it is dispatched', async () => {
+    // fetch() rejects these before it dispatches a request, so no undici
+    // channel fires and there is nothing to trace.
+    const target = await startHTTPServer();
+    const rejected = {
+      '/blocked-port': () => fetch('http://127.0.0.1:1/blocked-port'),
+      '/aborted': () =>
+        fetch(`http://127.0.0.1:${target.port}/aborted`, {
+          signal: AbortSignal.abort(),
+        }),
+    };
+
+    for (const [path, request] of Object.entries(rejected)) {
+      await assert.rejects(request(), path);
+    }
+
+    // An export needs a span, so a request that is traced follows them.
+    const res = await fetch(`http://127.0.0.1:${target.port}/traced`);
+    await res.text();
+
+    const spans = await flushAndCollect(collector);
+    await target.close();
+
+    assert.ok(getClientSpan(spans, '/traced'), 'Expected a client span');
+    for (const path of Object.keys(rejected)) {
+      assert.strictEqual(getClientSpan(spans, path), undefined, path);
+    }
   });
 
   it('overrides a stale tracestate with the inherited one', async () => {

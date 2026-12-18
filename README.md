@@ -216,13 +216,15 @@ port that is not a decimal number from 0 to 65535 is omitted.
 
 A span with kind `CLIENT` is created for each outgoing request made via
 `fetch()` or undici's `request()`. Error status, `exception` event behavior,
-and span end timing are the same as for the HTTP client spans above. Requests
-that fail before they are dispatched, such as a refused connection, produce
-no span: the undici channels only fire once the request is underway. The
-injected `traceparent` replaces any caller-supplied value rather than
-appending to it, a stale `tracestate` is removed when the span has none to
-inherit, and the inherited `baggage` replaces any caller-supplied value the
-same way.
+and span end timing are the same as for the HTTP client spans above,
+including for a request that fails to connect, such as a refused connection.
+A `fetch()` that is rejected before it dispatches a request, such as one to
+a [blocked port](https://fetch.spec.whatwg.org/#port-blocking) or with a
+signal that has already aborted, produces no span: the undici channels only
+fire once a request is created. The injected `traceparent` replaces any
+caller-supplied value rather than appending to it, a stale `tracestate` is
+removed when the span has none to inherit, and the inherited `baggage`
+replaces any caller-supplied value the same way.
 
 Attributes set on undici/fetch client spans:
 
